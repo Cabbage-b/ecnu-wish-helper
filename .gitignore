@@ -1,0 +1,14 @@
+node_modules/
+/dist/*
+!/dist/ECNU-Wish.user.js
+!/dist/意愿值助手_离线试用.html
+test-output/
+.env
+.env.*
+*.log
+*.local
+*.pem
+*.key
+*.zip
+Thumbs.db
+.DS_Store
