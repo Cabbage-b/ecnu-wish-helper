@@ -18,6 +18,8 @@ function mountPlanner(scope,example=false) {
   let dialogIndex=-1, draft=null, catalog=[], matches=[], catalogLoading=false, notice='', failures=0;
   let toastTimer, lastFocus, comparison;
   const lastComparison=new Map();
+  const groupReports=new Map(),groupJobs=new WeakMap();
+  const groupRequests=new AbortController();
   let cfg={...planDefaults}, courses=[];
   const $=s=>root.querySelector(s);
   function readLocal() {
@@ -42,9 +44,10 @@ function mountPlanner(scope,example=false) {
       courses=data.courses.map(c=>({...c,impact:Object.hasOwn(impacts,c.impact)?c.impact:'normal'}));
     } catch {saved=false;}
   }
-  function save() {
-    try { localStorage.setItem(key,JSON.stringify({cfg,courses}));saved=true; }
+  function save(list=courses) {
+    try { localStorage.setItem(key,JSON.stringify({cfg,courses:list}));saved=true; }
     catch {saved=false;}
+    return saved;
   }
   readLocal();
   // Only prefill a currently active university round on the live selection page.
@@ -91,7 +94,7 @@ function mountPlanner(scope,example=false) {
       scope?'仅查询当前批次 · '+(cfg.refresh?'选课页可见时约每 3 分钟更新':'自动刷新已关')+' · 手填课须自行更新':'进入具体选课轮次后会切换至独立的批次清单。';
     const fresh=online.map(c=>c.updated).filter(Boolean);
     section.innerHTML='<div class="inner">'+
-      '<div class="between barheader"><div class="brand"><div class="brandicon">'+icon('logo',27)+'</div><div><div class="title"><h1>意愿值助手</h1><span class="tag">'+tag+'</span></div><div class="brandline">华东师大 · 2.3.0 · 只读试算</div></div></div>'+
+      '<div class="between barheader"><div class="brand"><div class="brandicon">'+icon('logo',27)+'</div><div><div class="title"><h1>意愿值助手</h1><span class="tag">'+tag+'</span></div><div class="brandline">华东师大 · 2.4.0 · 只读试算</div></div></div>'+
       '<div class="tools">'+(offline?action('switch',example?'我的清单':'试用示例'):'')+
       (reader?action('read-selected','读取已选','importBtn','title="读取教务页中的已选课程和意愿值" '+(pending?'disabled':''))+
         action('refresh',icon('refresh')+' '+(pending?'更新中':'刷新人数'),'','title="更新已添加的同步课程" '+(pending?'disabled':'')):'')+
@@ -110,7 +113,7 @@ function mountPlanner(scope,example=false) {
       '</div></div>'+
       (!courses.length?'<div class="card empty"><div style="color:var(--accent)">'+icon('chart',40)+'</div><h2>先选一门想上的课</h2><p>'+(reader?'从本轮目录搜索课程，或手动填写人数和容量。':'填入选课人数、容量和偏好，就能比较整份清单的分配建议。')+'</p>'+action('add','添加第一门课','primary')+'</div>':
         (tab==='normal'?riskSummary(a,cfg):'')+
-        renderList(a,tab,cfg)+'<p class="reason">'+info+'</p>')+
+        renderList(a,tab,cfg,groupReports)+'<p class="reason">'+info+'</p>')+
       '<div class="between footer wrap"><span>'+foot+'</span><div class="row">'+(example?action('reset','重置示例','plain'):'')+
       action('help',icon('info')+' 计算说明','link')+'</div></div></div>';
     section.scrollTop=prev;
@@ -125,6 +128,7 @@ function mountPlanner(scope,example=false) {
   }
   function dismiss(){
     comparison?.abort();
+    clearInterval(selectionTimer);selectionPreview=null;
     trial=null;report=null;displayRows=[];editingNames=[];
     overlay.hidden=true; overlay.innerHTML='';draft=null;dialogIndex=-1;
     if(lastFocus?.isConnected)lastFocus.focus({preventScroll:true});
@@ -150,9 +154,10 @@ function mountPlanner(scope,example=false) {
   function detail(index) {
     const c=current().rows[index];
     dialogIndex=index;
+    const split=example?demoGroups(c):groupReports.get(c.id);
     const h=c.history, f=c.forecast, test=f?.check;
     modal(c.name,'<div class="between wrap"><span class="muted">'+[teachers(c.teacher),esc(c.code)].filter(Boolean).join(' · ')+'</span>'+stars(c.priority)+'</div>'+
-      (c.when?'<p class="hint">'+esc(c.when)+'</p>':'')+compareButton(c)+
+      (c.when?'<p class="hint">'+esc(c.when)+'</p>':'')+compareButton(c)+groupButton(c,split)+groupList(split)+
       note(explain(c,cfg))+
       (c.fullRisk?note('如有 '+c.seats+' 名对手投 100 点，降到 99 点或更低会落选。',true):'')+
       '<div class="row wrap"><span>记录人数 <b>'+c.count+' / '+c.capacity+'</b></span><span>往轮已占 '+c.taken+'</span><span>'+(c.included?'已含自己':'计算时加上自己')+'</span></div>'+
@@ -219,7 +224,50 @@ function mountPlanner(scope,example=false) {
     if(!c.lesson || !c.updated) addSample(c,Date.now());
     if(c.lesson && !lastRefresh)lastRefresh=c.updated;
     if(dialogIndex<0) courses.push(c); else courses[dialogIndex]=c;
+    groupReports.delete(c.id);lastComparison.delete(c.id);
     save(); dismiss(); render(); say('已更新本地清单');
+  }
+  // Group counts stay in this round's view. Only lesson totals feed the planner.
+  async function loadGroups(c,force=false){
+    if(groupJobs.has(c))return groupJobs.get(c);
+    const cached=groupReports.get(c.id);
+    if(!force && cached?.groupTime && Date.now()-cached.groupTime<15000)return cached;
+    const job=reader.groupInfo(c,groupRequests.signal).catch(e=>({groups:[],groupWarning:e.message}));
+    groupJobs.set(c,job);
+    const result=await job;
+    groupJobs.delete(c);
+    if(!closed && courses.includes(c) && routeInfo(location)?.key===scope.key){
+      groupReports.set(c.id,result);
+      if(open)render();
+    }
+    return result;
+  }
+  async function refreshGroups(){
+    if(!reader)return;
+    for(const c of courses){
+      if(closed || document.hidden || !courses.includes(c))return;
+      if(!c.lesson || (selectedGroupNo(c)==null&&!groupReports.get(c.id)?.groups.length))continue;
+      const data=await loadGroups(c);
+      if(/频繁|登录|权限/.test(data.groupWarning))return;
+    }
+  }
+  async function showGroups(index,force=false){
+    const c=courses[index];
+    if(!c||closed||(!example&&(!reader||!c.lesson)))return;
+    dialogIndex=index;
+    modal('分班人数','<p id="loadingGroups" role="status">正在查询「'+esc(c.name)+'」的分班…</p>');
+    const marker=$('#loadingGroups');
+    const data=example?demoGroups(c):await loadGroups(c,force);
+    if(!data || !marker.isConnected || closed || !courses.includes(c) || (reader&&routeInfo(location)?.key!==scope.key))return;
+    const mine=data.groups.some(g=>g.mine);
+    const missing=c.selected&&data.groups.length&&!mine;
+    modal('分班人数','<div class="between wrap"><b>'+esc(c.name)+'</b><small>'+esc(c.code)+'</small></div>'+
+      '<div class="between wrap"><span>教学班总人数 <b>'+c.count+' / '+c.capacity+'</b></span><small>清单记录 '+dated(c.updated)+'</small></div>'+
+      (data.groups.length?groupList(data):data.groupWarning?'':note('教务排课信息中没有可识别的分班。'))+
+      (missing?note('暂时无法确认你所在的组，请按教务课表中的分班号核对。',true):'')+
+      (data.groupWarning?note(esc(data.groupWarning),true):'')+
+      (data.groups.length?'<p class="hint">意愿值建议按教学班总人数计算。分班的已选人数和上限单独显示。</p>':'')+
+      '<div class="actions wrap">'+(reader?action('refresh-groups',icon('refresh')+' 刷新分班'):'')+action('cancel','返回清单','primary')+'</div>');
   }
   // Comparison metadata is separate from the user's course list and bids.
   const teacherKey=key+'.teachers',samplesKey=key+'.observations';
@@ -285,6 +333,10 @@ function mountPlanner(scope,example=false) {
       const data=await reader.compare(c,catalog,signal,progress,{force,partial});
       if(!alive())return;
       report={...data,time:Date.now(),forced:force};
+      if(data.base.groups?.length){
+        const {groups,groupTime,groupWarning}=data.base;
+        groupReports.set(c.id,{groups,groupTime,groupWarning});render();
+      }
       rememberCounts([data.base,...data.sections]);
       lastComparison.set(c.id,report);
       renderComparison();
@@ -303,11 +355,15 @@ function mountPlanner(scope,example=false) {
     button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='补查中…';
     const valid=()=>!closed&&!signal.aborted&&button.isConnected&&routeInfo(location)?.key===scope.key;
     try{
-      const fresh=await reader.inspect(item,signal,true);
+      const fresh=await reader.inspect(r===displayRows[0]?{...item,...courses[dialogIndex]}:item,signal,true);
       if(!valid())return;
       const old=sameSection(report.base,r)?report.base:report.sections.find(x=>sameSection(x,r));
       if(!old)return;
-      const merged={...old,teacher:fresh.teacher||old.teacher};
+      const {groups,groupTime,groupWarning}=fresh;
+      const merged={...old,teacher:fresh.teacher||old.teacher,groups,groupTime,groupWarning};
+      if(old===report.base && groups.length){
+        groupReports.set(courses[dialogIndex].id,{groups,groupTime,groupWarning});render();
+      }
       if(fresh.when||fresh.schedule)Object.assign(merged,{when:fresh.when,schedule:fresh.schedule,cached:false});
       if(fresh.fresh)Object.assign(merged,{count:fresh.count,observed:fresh.observed,fresh:true});
       if(fresh.capacity)merged.capacity=fresh.capacity;
@@ -374,64 +430,127 @@ function mountPlanner(scope,example=false) {
     const result=simulateSection(courses,dialogIndex,trial.base,trial.target,scenario,Date.now(),prior);
     $('#trialResult').innerHTML=swapTable(result,source,trial.target,scenario);
   }
-  let selectionPreview=[];
-  async function showSelected() {
+  let selectionPreview=null,selectionTimer;
+  const reloadKey=key+'.reread';
+  function reloadSelected(){
+    if(!reader || closed || routeInfo(location)?.key!==scope.key)return;
+    try{
+      sessionStorage.setItem(reloadKey,String(Date.now()));
+      location.reload();
+    }catch{say('无法自动重读，请手动刷新教务页后再点「读取已选」。');}
+  }
+  function resumeSelected(){
+    if(!reader)return;
+    try{
+      const at=Number(sessionStorage.getItem(reloadKey));
+      if(!at)return;
+      sessionStorage.removeItem(reloadKey);
+      const navigation=performance.getEntriesByType('navigation')[0];
+      const elapsed=Date.now()-at;
+      if((navigation && navigation.type!=='reload') || elapsed<0 || elapsed>60000)return;
+    }catch{return;}
+    open=true;started=true;render();showSelected();
+  }
+  const reloadButton=()=>action('reload-selected','刷新教务页并重读','link','title="重新加载当前选课页面，未保存的页面输入会丢失"');
+  async function showSelected(activate=true) {
     if(!reader||pending||closed)return;
-    selectionPreview=[];
+    clearInterval(selectionTimer);selectionPreview=null;
     modal('读取已选课程','<div id="reading" role="status" class="reason">正在读取本轮「已选课程」表格…</div>');
     const marker=$('#reading');
     const alive=()=>!closed && marker.isConnected && scope.key===routeInfo(location)?.key;
     try {
-      const snapshot=await readSelection(alive);
+      let snapshot=await readSelection(alive,activate);
       if(!alive() || !snapshot)return;
       marker.textContent='已读取 '+snapshot.records.length+' 门，正在匹配教学班，便于后续更新人数…';
       if(!catalog.length){
         try {catalog=await reader.catalog();} catch { /* The visible selection still works without the catalog. */ }
       }
       if(!alive())return;
+      if(!selectionCurrent(snapshot)){
+        marker.textContent='教务表格已变化，正在重新读取…';
+        snapshot=await readSelection(alive,false);
+        if(!alive()||!snapshot)return;
+      }
       const items=previewSelection(snapshot.records,catalog,courses);
-      selectionPreview=items;
+      const missing=missingSelections(items,courses);
+      selectionPreview={items,missing,snapshot};
       const sum=items.reduce((s,r)=>s+r.record.bid,0);
       const noSync=items.filter(x=>!x.update.lesson&&!x.reason).length;
       const html='<div class="between"><b>当前页 '+items.length+' 门</b><span class="tag">已投合计 '+sum+' 点</span></div>'+
-        '<p class="hint">勾选后只合并到助手清单。保留偏好、锁定和分数上下限，不移除未列出的课程。新课程最低分为 0。</p>'+
-        '<div class="selectRows">'+items.map(({record:r,update:u,old,reason},i)=>{
-          const desc=[r.code,r.teacher,r.status].filter(Boolean).join(' · ');
-          const change=old&&old.bid!==r.bid?old.bid+' → '+r.bid:r.bid;
-          return '<label class="selectItem"><input type="checkbox" name="selection" value="'+i+'" '+(reason?'disabled':'checked')+'>'+
-            '<span class="grow"><b>'+esc(u.name)+'</b><small>'+esc(desc)+'</small>'+(reason?'<small class="warn">'+esc(reason)+'</small>':'')+'</span>'+
-            '<span class="importCount">'+r.count+' / '+r.capacity+'<small>'+(reason?'跳过':(old?'更新':'新增')+(u.lesson?' · 同步':' · 快照'))+'</small></span>'+
+        '<div class="between wrap"><small>来自教务「已选课程」表格 · '+stamp(Date.now())+'</small>'+reloadButton()+'</div>'+
+        '<p class="hint">只更新助手清单。换班请勾选新班，保留原偏好和分数范围，人数记录按新班计算。</p>'+
+        '<div class="selectRows">'+items.map(({record:r,update:u,old,replace,reason},i)=>{
+          const desc=[r.code,r.groupNo!=null?'分班 #'+r.groupNo:'',r.teacher,r.status].filter(Boolean).join(' · ');
+          const prior=replace||old;
+          const change=prior&&prior.bid!==r.bid?prior.bid+' → '+r.bid:r.bid;
+          const kind=replace?'换班':old?.watch?'转已选':old?'更新':'新增';
+          const check=reason?'disabled':replace||old?.watch?'':'checked';
+          const swap=replace?'<small class="warn">替换旧班 '+esc([replace.code,replace.teacher].filter(Boolean).join(' · '))+'</small>':'';
+          return '<label class="selectItem"><input type="checkbox" name="selection" value="'+i+'" '+check+'>'+
+            '<span class="grow"><b>'+esc(u.name)+'</b><small>'+esc(desc)+'</small>'+swap+(reason?'<small class="warn">'+esc(reason)+'</small>':'')+'</span>'+
+            '<span class="importCount">'+(r.groupNo!=null?'总 ':'')+r.count+' / '+r.capacity+'<small>'+(reason?'跳过':kind+(u.lesson?' · 同步':' · 快照'))+'</small></span>'+
             '<b class="importPoints">'+change+' 点</b></label>';
         }).join('')+'</div>'+
         (snapshot.skipped?note('另有 '+snapshot.skipped+' 行状态或数值无法确认，已跳过。',true):'')+
         (noSync?note(noSync+' 门未匹配到课程目录，先保存页面快照。之后可以重新读取。',true):'')+
-        '<div id="selectionError" role="alert"></div><div class="actions">'+action('cancel','取消')+
-        action('apply-selected','合并勾选课程','primary',items.every(x=>x.reason)?'disabled':'')+'</div>';
+        (missing.length?'<div class="missing"><b>本页未读到的旧课</b><p class="hint">可能在其他页。确认已退后再勾选，移出本地记录及人数历史。</p>'+
+          missing.map((c,i)=>'<label class="check"><input type="checkbox" name="removeSelection" value="'+i+'" '+(c.lock?'disabled':'')+'>'+
+            '<span>'+esc([c.name,c.code,c.teacher].filter(Boolean).join(' · '))+' · '+c.bid+' 点'+(c.lock?'（已锁定）':'')+'</span></label>').join('')+'</div>':'')+
+        '<div id="selectionError" role="alert"></div><div class="actions wrap">'+action('read-selected','重新读取','link')+action('cancel','取消')+
+        action('apply-selected','合并勾选课程','primary',items.every(x=>x.reason)&&missing.every(c=>c.lock)?'disabled':'')+'</div>';
       modal('读取已选课程',html);
+      const dialog=$('.dialog');
+      let edited=false;
+      dialog.addEventListener('change',()=>{edited=true;},{once:true});
+      selectionTimer=setInterval(()=>{
+        if(!dialog.isConnected || scope.key!==routeInfo(location)?.key){clearInterval(selectionTimer);return;}
+        if(selectionCurrent(snapshot))return;
+        clearInterval(selectionTimer);
+        if(edited)invalidateSelection();
+        else showSelected(false);
+      },600);
     } catch(e) {
-      if(alive())modal('读取已选课程',note(esc(e.message),true)+'<div class="actions">'+action('cancel','返回')+action('read-selected','重新读取','primary')+'</div>');
+      if(alive())modal('读取已选课程',note(esc(e.message),true)+'<div class="actions wrap">'+reloadButton()+action('cancel','返回')+action('read-selected','重新读取','primary')+'</div>');
     }
   }
+  function invalidateSelection(){
+    clearInterval(selectionTimer);
+    $('#selectionError').innerHTML=note('教务表格已变化，请点「重新读取」核对最新课程。',true);
+    $('[data-act="apply-selected"]').disabled=true;
+  }
   function applySelected() {
-    if(!reader || closed || routeInfo(location)?.key!==scope.key)return;
-    const picked=[...overlay.querySelectorAll('input[name=selection]:checked:not(:disabled)')].map(e=>selectionPreview[+e.value]);
+    if(!reader || closed || !selectionPreview || routeInfo(location)?.key!==scope.key)return;
+    const {items,missing,snapshot}=selectionPreview;
+    if(!selectionCurrent(snapshot))return invalidateSelection();
+    const checked=(name,list)=>[...overlay.querySelectorAll('input[name="'+name+'"]:checked:not(:disabled)')].map(e=>list[+e.value]);
+    const picked=checked('selection',items);
+    const removed=checked('removeSelection',missing);
     const block=message=>{$('#selectionError').innerHTML=note(esc(message),true);};
-    if(!picked.length)return block('请至少勾选一门课。');
-    const next=[...courses];
+    if(!picked.length&&!removed.length)return block('请至少勾选一门课。');
+    const next=courses.filter(c=>!removed.includes(c));
     const time=Date.now();
-    for(const {update,old,reason} of picked) {
+    for(const {update,old,replace,reason} of picked) {
       if(reason)return block(reason);
-      const c={...(old || {...newCourse(),min:0}), ...update};
+      const c={...(old || newCourse()), ...update};
+      if(replace){
+        // Keep course preferences, never the previous section's ID, seats or samples.
+        for(const k of ['priority','impact','min','max','group'])c[k]=replace[k];
+        if(old)next.splice(next.indexOf(old),1);
+      }
       const issue=validateCourse(c);
       if(issue)return block(c.name+' · '+issue);
-      if(next.some(x=>conflict(c,x)))return block('同课程只能选一个班，请检查备选分组。');
+      if(next.some(x=>x!==replace&&conflict(c,x)))return block('同课程只能选一个班，请检查备选分组。');
       addSample(c,time);
-      if(old)next[next.indexOf(old)]=c;else next.push(c);
+      if(replace||old)next[next.indexOf(replace||old)]=c;else next.push(c);
+    }
+    if(!save(next))return block('本地存储写入失败，请检查可用空间。原清单保持不变。');
+    for(const c of courses)if(!next.includes(c)){
+      groupReports.delete(c.id);lastComparison.delete(c.id);
     }
     courses=next;
     notice='';tab='normal';lastRefresh=time;
-    save();dismiss();render();say('已合并 '+picked.length+' 门课程到本地清单');
-    selectionPreview=[];
+    dismiss();render();say('本地清单已更新 '+picked.length+' 门'+(removed.length?'，移出 '+removed.length+' 门':''));
+    refreshGroups();
   }
   async function search() {
     if(!reader){edit(-1);return;}
@@ -474,8 +593,8 @@ function mountPlanner(scope,example=false) {
     box.textContent='查询中…';
     try{
       const row=await reader.inspect(item,signal);
-      if(box.isConnected&&!signal.aborted)box.innerHTML='已选 / 容量　'+countText(row)+'<br>'+
-        (esc(row.when)||'教务暂未返回上课时间')+(row.warning?'<br>'+esc(row.warning):'');
+      if(box.isConnected&&!signal.aborted)box.innerHTML=(row.groups.length?'教学班总人数 / 容量　':'已选 / 容量　')+countText(row)+'<br>'+
+        (esc(row.when)||'教务暂未返回上课时间')+groupList(row)+(row.warning?'<br>'+esc(row.warning):'');
     }catch(e){
       if(box.isConnected&&!signal.aborted)box.textContent=e.message;
     }finally{box.removeAttribute('aria-busy');}
@@ -498,7 +617,7 @@ function mountPlanner(scope,example=false) {
     if(!courses.some(c=>c.lesson)){if(manual)say('先从本轮目录添加课程，手填课程需自行更新');return;}
     if(Date.now()-lastRefresh<15000){if(manual)say('刚刚更新过，请稍后再试');return;}
     if(!overlay.hidden || document.hidden)return;
-    pending=true;render();
+    pending=true;render();refreshGroups();
     let refreshed=0;
     try {
       notice='';
@@ -578,12 +697,15 @@ function mountPlanner(scope,example=false) {
       case 'help':help();break;
       case 'add':case 'catalog':search();break;
       case 'read-selected':showSelected();break;
+      case 'reload-selected':reloadSelected();break;
       case 'apply-selected':applySelected();break;
       case 'manual':edit(-1);break;
       case 'pick':pick(b);break;
       case 'inspect':inspectCourse(b);break;
       case 'edit':if(!pending)edit(index);else say('正在更新，请稍后编辑');break;
       case 'detail':detail(index);break;
+      case 'groups':showGroups(index);break;
+      case 'refresh-groups':showGroups(index,true);break;
       case 'sections':showComparison(index);break;
       case 'reload-times':showComparison(index,true);break;
       case 'retry-section':retrySection(b);break;
@@ -612,8 +734,9 @@ function mountPlanner(scope,example=false) {
     else if(!root.activeElement?.matches('select') && !pending)render();
   },30000);
   function stop() {
-    closed=true;comparison?.abort();clearTimeout(toastTimer);clearInterval(timer);host.remove();
+    closed=true;comparison?.abort();groupRequests.abort();clearTimeout(toastTimer);clearInterval(timer);clearInterval(selectionTimer);host.remove();
   }
   render();
+  resumeSelected();
   return stop;
 }

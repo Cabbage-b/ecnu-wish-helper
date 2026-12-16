@@ -12,10 +12,22 @@ function demoSet() {
     history:series.map((n,k)=>[t-[180,150,120,105,90,75,60,45,25,10,0][k]*MINUTE,n,capacity])
   }));
 }
+function demoGroups(course){
+  if(course.id!=='sample3')return null;
+  const split=(total,a,b)=>{
+    const first=Math.floor(total*a),second=Math.floor(total*b);
+    return [first,second,total-first-second];
+  };
+  const counts=split(course.count,.31,.25), seats=split(course.capacity,1/3,1/3);
+  return {groups:['林老师 · 周二 6–8 节 · 实验室 201','王老师 · 周三 6–8 节 · 实验室 202',
+    '李老师 · 周五 6–8 节 · 实验室 203'].map((when,i)=>({
+      no:i+1,when,count:counts[i],capacity:seats[i],mine:course.selected&&i===2
+    }))};
+}
 function demoComparison(course){
   const when=course.when||'周一 第3-4节 1-16周 · 第一教学楼 201';
   const now=Date.now();
-  const base={...course,when,schedule:scheduleOf({when}),fresh:true,observed:now};
+  const base={...course,...demoGroups(course),when,schedule:scheduleOf({when}),fresh:true,observed:now};
   const n=course.capacity;
   const mock=[
     ['许老师',Math.floor(.8*n),n,when.replace('201','305')],

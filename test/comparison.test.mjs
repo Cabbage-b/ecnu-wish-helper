@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compareSections,facultyLink,profileLink,teacherNames,textSchedule,scheduleOf,sameTitle} from '../src/comparison.mjs';
-import {sectionDetail,batchCount,liveReader} from '../src/catalog.mjs';
-import {selectedRecord,selectedColumns,previewSelection} from '../src/selection.mjs';
+import {sectionDetail,batchCount,liveReader,lessonGroups,joinGroupCounts} from '../src/catalog.mjs';
+import {selectedRecord,selectedColumns,previewSelection,groupMarker} from '../src/selection.mjs';
 
 const base={lesson:'11',code:'ABC.01',name:'光学（上）',count:41,capacity:40,schedule:textSchedule('1-16周 星期二 第3-4节 A101')};
 test('36 bilingual sections in 2 batches, std-count remains available for missing schedules',async t=>{
@@ -45,6 +45,32 @@ test('batch totals are distinct from subgroup fields, and missing capacity stays
   const structured=sectionDetail({lesson:'24'},{limitCount:60,schedules:[{weekday:3,startUnit:11,endUnit:12,weeks:[1,2,3,4]}]},'0-0');
   assert.match(structured.when,/周三 第11–12节 · 1–4周/);
   assert.equal(structured.capacity,60);assert.equal(structured.count,0);
+});
+test('schedule group numbers, IDs and lesson totals are independent',()=>{
+  const detail={scheduleGroups:[
+    {id:55,no:0,default:true,limitCount:100},
+    {id:3,no:1,default:false,limitCount:30},
+    {id:909,no:3,default:false,limitCount:'25',dateTimePlace:{text:'星期二 2~3节'}},
+    {id:7,no:2,default:false,limitCount:null}
+  ]};
+  const item={selected:true,when:'1~16周 星期一 6~8节 教室113 #3示例教师 6~16周 星期二 8~10节'};
+  const rows=joinGroupCounts(lessonGroups(item,detail),[{id:'909',stdCount:32},{id:55,stdCount:99},{id:3,stdCount:'0'}]);
+  assert.deepEqual(rows.map(g=>[g.no,g.count,g.capacity,!!g.mine]),[[1,0,30,false],[2,null,null,false],[3,32,25,true]]);
+  assert.equal(rows[2].when,'星期二 2~3节');
+  assert.equal(lessonGroups({...item,selected:false},detail).some(g=>g.mine),false);
+  assert.equal(lessonGroups(item,{...detail,scheduleGroupAssoc:7}).some(g=>g.mine),false);
+  assert.equal(lessonGroups({selected:true},{...detail,scheduleGroupAssoc:7}).find(g=>g.mine).no,2);
+  assert.equal(lessonGroups({...item,groupNo:null},detail).some(g=>g.mine),false);
+  assert.equal(groupMarker('＃３ 实验课 #3'),3);
+  assert.equal(groupMarker('#1 甲 #3 乙'),null);
+});
+test('absent, invalid or duplicate group counts are never treated as zero or copied from a total',()=>{
+  const groups=[{id:'3',no:1,count:12}];
+  for(const data of [[],[{id:1,stdCount:15}],[{id:3,stdCount:-1}],[{id:3,stdCount:4},{id:3,stdCount:8}]]){
+    assert.equal(joinGroupCounts(groups,data)[0].count,null);
+  }
+  assert.throws(()=>joinGroupCounts(groups,{}));
+  assert.deepEqual(lessonGroups({}, {scheduleGroups:[{default:true,no:0,id:5}]}),[]);
 });
 test('whole timetable compares across room differences, disjoint ranges and ordering',()=>{
   assert(base.schedule?.full);

@@ -17,7 +17,7 @@ mkdirSync(dest,{recursive:true});
     const act=s=>get('[data-act="'+s+'"]').first().click();
     const field=(k,v)=>get('[name="'+k+'"]').fill(String(v));
     const submit=()=>get('button[type=submit]').click();
-    const snap=name=>page.screenshot({path:resolve(dest,name+'.png'),fullPage:!['compare','swap','swap-mobile','teacher'].includes(name)});
+    const snap=name=>page.screenshot({path:resolve(dest,name+'.png'),fullPage:!['compare','swap','swap-mobile','teacher','demo-groups'].includes(name)});
     const noScroll=async()=>assert(await get('.shell').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'horizontal overflow');
     const requests=[];
     await context.route('**/*',async r=>{
@@ -33,6 +33,10 @@ mkdirSync(dest,{recursive:true});
     assert.match(await get('.grid[data-index="4"]').innerText(),/先不投/);
     await snap('overview');
     await noScroll();
+    await act('groups');
+    assert.match(await get('.myGroup').innerText(),/42 \/ 34/);
+    assert.equal(await get('[data-act=refresh-groups]').count(),0);
+    await snap('demo-groups');await act('cancel');
     await page.setViewportSize({width:1240,height:1010});
     await act('sections');await snap('compare');
     assert.match(await get('.advice').innerText(),/优先看 许老师/);
@@ -145,7 +149,13 @@ mkdirSync(dest,{recursive:true});
     await page.setViewportSize({width:1080,height:800});
     await context.unrouteAll({behavior:'wait'});
     // Synthetic HTML and fixture responses only. Every browser request is handled locally.
-    const log=[],queries=[],countQueries=[];let fail=false,noTimes=false,unblock;
+    const log=[],queries=[],countQueries=[];let fail=false,noTimes=false,unblock,split=false,groupFailure=false;
+    const scheduleGroups=[
+      {id:6,no:0,default:true,limitCount:42},
+      {id:81,no:3,default:false,limitCount:16,dateTimePlace:{text:'黄老师 6~16周 星期二 8~10节 实验室 A430'}},
+      {id:5,no:1,default:false,limitCount:12,dateTimePlace:{text:'王老师 6~16周 星期三 8~10节 实验室 A429'}},
+      {id:3,no:2,default:false,limitCount:14,dateTimePlace:{text:'周老师 6~16周 星期五 8~10节 实验室 A428'}}
+    ];
     const pauseSchedule=new Promise(r=>unblock=r);
     await context.route('**/*',async r=>{
       const req=r.request(),u=new URL(req.url());
@@ -162,7 +172,7 @@ mkdirSync(dest,{recursive:true});
         if(noTimes)return r.fulfill({status:503,body:'simulated'});
         return r.fulfill({json:{result:0,data:{lessons:[
           {id:112,course:{nameZh:'光学'},dateTimePlace:{text:'周二 3-4节 1-16周 A201'},limitCount:40},
-          {id:114,dateTimePlace:{text:'1-16周 星期二 第3-4节 B302'},teachers:[{nameZh:'黄甲'},{name:'王乙'}]},
+          {id:114,dateTimePlace:{text:'1-16周 星期二 第3-4节 B302'},teachers:[{nameZh:'黄甲'},{name:'王乙'}],scheduleGroups:split?scheduleGroups:[]},
           {id:115,dateTimePlace:{text:'1-16周 星期二 第3-4节(单周) B302'}},
           {id:116,dateTimePlace:{text:'周二 3-4节 1-16周 A201'}}
         ]}}});
@@ -170,6 +180,10 @@ mkdirSync(dest,{recursive:true});
       if(u.pathname.endsWith('/std-count')){
         countQueries.push(req.postDataJSON());
         return r.fulfill({json:{result:0,data:{112:'45-1-0',114:'126-3-0',115:'0-0-0'}}});
+      }
+      if(u.pathname.endsWith('/schedule-group-std-count/114')){
+        if(groupFailure)return r.fulfill({status:503,body:'simulated'});
+        return r.fulfill({json:{result:0,data:[{id:6,stdCount:81},{id:81,stdCount:23},{id:3,stdCount:0},{id:5,stdCount:58}]}});
       }
       if(u.pathname.endsWith('/count-info')&&!fail)return r.fulfill({json:{result:0,data:{stdCount:u.searchParams.get('lessonId')==='115'?0:126,limitCount:30}}});
       return r.fulfill({status:503,body:'simulated'});
@@ -288,12 +302,99 @@ mkdirSync(dest,{recursive:true});
     assert.equal(queries.at(-1).ids.length,1);
     await act('cancel');
     assert.equal(await page.evaluate(()=>localStorage.getItem('ecnu.plan.v1.123.11')),before);
+    // The school's tab can briefly retain the previous rows after a section swap.
+    const savedList=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('ecnu.plan.v1.123.11')).courses);
+    await act('edit');await get('[name=lock]').uncheck();
+    await get('.dialog .details summary').click();await field('taken',3);await submit();
+    const original=await savedList();
+    const replacement=seedRow('光学','PH.03','81 / 42',35).replace('张老师','黄老师');
+    const different=seedRow('换入课','NEW.01','17 / 40',0);
+    await page.evaluate(rows=>{
+      const pane=document.getElementById('pane-selectedLesson');
+      const stale=pane.cloneNode(true);
+      stale.hidden=true;
+      pane.before(stale);
+      document.getElementById('tab-selectedLesson').onclick=()=>{
+        setTimeout(()=>{pane.querySelector('tbody').innerHTML=rows;},450);
+      };
+    },replacement+different);
+    await act('read-selected');await get('.selectItem').first().waitFor();
+    assert.match(await get('.selectItem').first().innerText(),/PH\.03.*黄老师/s);
+    assert.match(await get('.selectItem').first().innerText(),/替换旧班 PH\.02/);
+    assert.equal(await get('[name=selection]').first().isChecked(),false);
+    assert.equal(await get('[name=removeSelection]').count(),2);
+    assert.equal(await get('[name=removeSelection]:checked').count(),0);
+    await snap('reread');
+    await page.evaluate(()=>{
+      document.getElementById('tab-selectedLesson').onclick=null;
+      document.querySelector('#pane-selectedLesson:not([hidden]) tbody tr:last-child td:nth-child(3)').textContent='又换了一门 NEW';
+    });
+    await get('.selectItem').getByText('又换了一门').waitFor();
+    await get('[name=selection]').first().check();
+    await page.evaluate(()=>{
+      document.querySelector('#pane-selectedLesson:not([hidden]) tbody tr td:last-child').textContent='41';
+      document.getElementById('ecnu-wish-planner').shadowRoot.querySelector('[data-act=apply-selected]').click();
+    });
+    assert.match(await get('#selectionError').innerText(),/已变化/);
+    assert.deepEqual(await savedList(),original);
+    await get('.dialog [data-act=read-selected]').click();
+    await get('[name=selection]').first().check();
+    await get('.missing label').filter({hasText:'AB2203.04'}).locator('input').check();
+    await act('apply-selected');
+    const swapped=await savedList();
+    assert.deepEqual(swapped.map(c=>c.code),['PH.03','CD2211.01','NEW.01']);
+    assert.equal(swapped[0].lesson,'114');
+    assert.equal(swapped[0].taken,0);
+    assert.equal(swapped[0].priority,5);
+    assert.equal(swapped[0].impact,'essential');
+    assert.equal(swapped[0].bid,41);
+    assert.deepEqual(swapped[0].history.map(h=>h.slice(1)),[[81,42]]);
+    // Test a full refresh with the new table mounting after the userscript.
+    await act('read-selected');
+    await Promise.all([page.waitForEvent('load'),act('reload-selected')]);
+    await page.addScriptTag({content:readFileSync('dist/ECNU-Wish.user.js','utf8')});
+    await get('#reading').waitFor();
+    await page.evaluate(s=>document.body.insertAdjacentHTML('afterbegin',s),markup);
+    await get('.selectItem').first().waitFor();
+    assert.match(await get('.selectItem').first().innerText(),/PH\.02/);
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('ecnu.plan.v1.123.11.reread')),null);
+    await act('cancel');
+    assert.deepEqual(await savedList(),swapped);
+    console.log('Delayed selection, hidden duplicate, stale preview, explicit swap, missing courses and reload passed.');
+    split=true;
+    await page.evaluate(html=>{document.querySelector('#pane-selectedLesson tbody').innerHTML=html;},
+      replacement.replace('一教','1~16周 星期一 6~8节 教室113 #3黄老师 6~16周 星期二 8~10节 实验室 A430'));
+    await act('read-selected');await get('.selectItem').first().waitFor();
+    assert.match(await get('.selectItem').first().innerText(),/分班 #3/);
+    await act('apply-selected');
+    await get('.groupSummary').filter({hasText:'23 / 16'}).waitFor();
+    const afterGroups=await savedList();
+    assert.equal(afterGroups[0].count,81);assert.equal(afterGroups[0].capacity,42);
+    assert.equal(afterGroups[0].groupNo,3);
+    assert.equal(afterGroups[0].history.at(-1)[1],81);
+    await act('groups');await get('.myGroup').waitFor();
+    assert.equal(await get('.groupRow').count(),3);
+    assert.match(await get('.myGroup').innerText(),/#3.*23 \/ 16.*超 7.*A430/s);
+    assert.match(await get('.groupRow').nth(1).innerText(),/0 \/ 14/);
+    await snap('groups');
+    await page.setViewportSize({width:370,height:760});
+    assert(await get('.dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.setViewportSize({width:1080,height:800});
+    groupFailure=true;await act('refresh-groups');await get('.myGroup').waitFor();
+    assert.match(await get('.myGroup').innerText(),/— \/ 16/);
+    assert.match(await get('.dialog').innerText(),/503/);
+    groupFailure=false;await act('refresh-groups');await get('.myGroup').waitFor();
+    await act('cancel');await act('sections');await get('.mine .myGroup').waitFor();
+    assert.match(await get('.mine .myGroup').innerText(),/23 \/ 16/);
+    await act('cancel');
+    assert.deepEqual(await savedList(),afterGroups);
+    console.log('Group lookup, current marker, zero, overcapacity, independent totals, refresh failure and recovery passed.');
     assert(log.length>=4);
     for (const [method,origin,path] of log){
       assert.equal(origin,'https://byyt.ecnu.edu.cn');
       if(method==='POST'){assert(/^\/course-selection-api\/api\/v1\/student\/course-select\/(query-lesson\/123\/11|std-count)$/.test(path));continue;}
       assert.equal(method,'GET');
-      assert(/^\/course-selection-api\/api\/v1\/student\/course-select\/(simplest-lessons\/1[01]|count-info\?lessonId=11[245])$/.test(path),path);
+      assert(/^\/course-selection-api\/api\/v1\/student\/course-select\/(simplest-lessons\/1[01]|count-info\?lessonId=11[245]|schedule-group-std-count\/114)$/.test(path),path);
     }
     console.log('Lookup-only requests, on-demand comparison, count fallback and route isolation passed.');
     const script=readFileSync('dist/ECNU-Wish.user.js','utf8');

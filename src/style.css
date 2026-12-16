@@ -126,6 +126,9 @@ summary{cursor:pointer;color:var(--muted);font-size:13px}
 .selectItem+.selectItem{border-top:1px solid var(--line)}
 .selectItem:hover{background:#f6fbf9}
 .selectItem small{display:block;font-size:12px}
+.missing{margin-top:14px;padding:12px;background:var(--bg);border-radius:10px;font-size:13px;overflow-wrap:anywhere}
+.missing .check{margin-top:8px}
+.missing input{flex-shrink:0}
 .importPoints{min-width:58px;text-align:right;color:var(--accent)}
 .importCount{text-align:right;font-size:13px;min-width:65px}
 .selectItem input{flex-shrink:0}
@@ -144,6 +147,14 @@ summary{cursor:pointer;color:var(--muted);font-size:13px}
 .teacher:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .compareBtn,.name .compareBtn{font-size:12px;border:0;color:var(--accent);background:var(--soft);padding:2px 8px;margin-top:6px;border-radius:6px}
 .compareBtn:hover,.name .compareBtn:hover{background:#c3e9df;text-decoration:none}
+.compareBtn+.compareBtn{margin-left:5px}
+.groupSummary.link{display:block;padding:3px 0;white-space:normal;text-align:left;font-size:12px;font-weight:650}
+.groupList{margin:10px 0;border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums}
+.groupList>.between{padding:8px 12px;background:var(--bg)}
+.groupRow{display:grid;grid-template-columns:1fr auto minmax(62px,auto);gap:4px 10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line)}
+.groupRow>.pill{justify-self:end}
+.groupRow small{grid-column:1/-1;overflow-wrap:anywhere;white-space:pre-line}
+.groupRow.myGroup{background:#effaf6;box-shadow:inset 3px 0 var(--accent)}
 .dialog:has(.sectionTable,.switchTable,#partial){width:min(710px,100%)}
 .partialItem{display:flex;gap:12px;justify-content:space-between;padding:12px 16px;overflow-wrap:anywhere}
 .partialItem+.partialItem{border-top:1px solid var(--line)}

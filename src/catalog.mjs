@@ -1,6 +1,6 @@
 import {timeText,scheduleOf,scheduleLabel,sameTitle,sameSection,compareSections} from './comparison.mjs';
-import {visibleSections} from './selection.mjs';
-// Only the four first-party course lookup operations are allowed.
+import {visibleSections,selectedGroupNo} from './selection.mjs';
+// Only first-party course lookups are allowed.
 const ORIGIN='https://byyt.ecnu.edu.cn';
 const ROOT='/course-selection-api/api/v1/student/course-select/';
 export function routeInfo(loc) {
@@ -27,16 +27,51 @@ export function parseCatalog(data) {
 }
 export function batchCount(value){
   // In the school's std-count map the first field is total enrolment.
-  // Following fields are subgroups, never the capacity.
+  // Schedule groups have their own counts, keyed by group ID.
   const first=String(value??'').split('-')[0];
   return /^\d{1,6}$/.test(first)?Number(first):null;
+}
+function nonnegative(x){
+  return /^\d{1,6}$/.test(String(x))?Number(x):null;
+}
+export function lessonGroups(item,detail){
+  const source=detail?.scheduleGroups;
+  if(!Array.isArray(source)||source.length<2)return [];
+  const groups=source.filter(g=>g && !g.default && /^\d+$/.test(String(g.id))).map(g=>({
+    id:String(g.id),no:nonnegative(g.no),capacity:nonnegative(g.limitCount),
+    when:timeText(g),count:null
+  })).filter(g=>g.no!==null).sort((a,b)=>a.no-b.no);
+  if(new Set(groups.map(g=>g.id)).size!==groups.length || new Set(groups.map(g=>g.no)).size!==groups.length)
+    return [];
+  const no=selectedGroupNo(item);
+  const assoc=detail.scheduleGroupAssoc||null;
+  if(item.selected){
+    const choice=groups.find(g=>assoc!=null?g.id===String(assoc):g.no===no);
+    if(choice && (no==null || choice.no===no))choice.mine=true;
+  }
+  return groups;
+}
+export function joinGroupCounts(groups,rows){
+  if(!Array.isArray(rows))throw new Error('未识别分班人数格式');
+  const counts=new Map();
+  for(const row of rows){
+    const id=String(row?.id);
+    counts.set(id,counts.has(id)?null:nonnegative(row?.stdCount));
+  }
+  return groups.map(g=>({...g,count:counts.get(g.id)??null}));
+}
+function matchingLesson(item,detail){
+  if(!detail || String(detail.id)!==item.lesson)return false;
+  const names=[detail.course?.nameZh,detail.courseName,detail.course?.name].filter(x=>typeof x==='string'&&x.trim());
+  return !names.length||names.some(name=>sameTitle(item.name,name));
 }
 export function sectionDetail(item,detail,bulk){
   const teacher=Array.isArray(detail?.teachers)?detail.teachers.map(t=>
     typeof t==='string'?t:t?.nameZh||t?.name).filter(x=>typeof x==='string').join('、'):'';
   const when=timeText(detail)||item.when||'';
   const schedule=scheduleOf({...detail,dateTimePlace:null,timePlace:null,when});
-  const row={...item,when:when||scheduleLabel(schedule),schedule,teacher:teacher||detail?.teacherName||item.teacher};
+  const row={...item,when:when||scheduleLabel(schedule),schedule,teacher:teacher||detail?.teacherName||item.teacher,
+    groups:lessonGroups(item,detail)};
   const capacity=detail?.limitCount;
   if(/^\d{1,6}$/.test(String(capacity))&&+capacity>0)row.capacity=+capacity;
   const count=batchCount(bulk)??batchCount(detail?.stdCount);
@@ -46,10 +81,12 @@ export function sectionDetail(item,detail,bulk){
 export function liveReader(scope) {
   // Metadata is scoped to this tab and round. Never cache a count as live.
   const schedules=new Map();
-  async function read(id,ids,signal,countsOnly=false) {
+  async function read(id,ids,signal,kind='') {
     if (!scope || scope.key!==routeInfo(location)?.key || !/^\d+$/.test(id??scope.turn))
       throw new Error('请先进入对应的选课轮次');
+    const countsOnly=kind==='counts';
     let endpoint = id==null ? 'simplest-lessons/'+scope.turn : 'count-info?lessonId='+id;
+    if(kind==='groups')endpoint='schedule-group-std-count/'+id;
     let bodyText;
     if(ids){
       const studentId=Number(scope.key.split('.')[0]),turnId=Number(scope.turn);
@@ -126,7 +163,7 @@ export function liveReader(scope) {
         const label=countsOnly?'人数':'排课';
         progress('查询'+label+' · 第 '+(1+i/20)+' / '+chunks+' 批');
         try{
-          const result=await read(null,batch.map(c=>Number(c.lesson)),signal,countsOnly);
+          const result=await read(null,batch.map(c=>Number(c.lesson)),signal,countsOnly?'counts':'schedule');
           signal.throwIfAborted();
           const time=Date.now();
           if(countsOnly){
@@ -138,9 +175,7 @@ export function liveReader(scope) {
             if(!Array.isArray(list))throw new Error('未识别课程详情格式');
             for(const detail of list){
               const row=batch.find(c=>c.lesson===String(detail?.id));
-              if(!row)continue;
-              const names=[detail.course?.nameZh,detail.courseName,detail.course?.name].filter(x=>typeof x==='string'&&x.trim());
-              if(names.length&&!names.some(name=>sameTitle(row.name,name)))continue;
+              if(!row||!matchingLesson(row,detail))continue;
               details.set(row.lesson,detail);
               if(!dates.has(row.lesson)&&batchCount(detail.stdCount)!==null)dates.set(row.lesson,time);
               const {dateTimePlace,timePlace,when,teachers,teacherName,limitCount,schedules:slots,scheduleGroups,scheduleGroupAssoc}=detail;
@@ -166,6 +201,26 @@ export function liveReader(scope) {
       warnings.push({message:'教务目录没有返回对应班号的排课详情'});
     return {rows,warnings};
   }
+  async function groupInfo(item,signal,groups){
+    if(!groups){
+      const result=await read(null,[Number(item.lesson)],signal);
+      signal.throwIfAborted();
+      const list=Array.isArray(result)?result:result?.lessons;
+      const detail=Array.isArray(list)&&list.find(row=>matchingLesson(item,row));
+      if(!detail)throw new Error('本轮目录未返回该教学班的排课信息');
+      groups=lessonGroups(item,detail);
+    }
+    if(!groups.length)return {groups:[],groupTime:Date.now()};
+    try{
+      const data=await read(item.lesson,null,signal,'groups');
+      signal.throwIfAborted();
+      const joined=joinGroupCounts(groups,data);
+      return {groups:joined,groupTime:Date.now(),groupWarning:joined.some(g=>g.count===null)?'部分分班人数暂未返回':''};
+    }catch(e){
+      signal.throwIfAborted();
+      return {groups:groups.map(g=>({...g,count:null})),groupWarning:e.message};
+    }
+  }
   async function fillCounts(rows,signal,progress,warnings,partial){
     const needs=rows.filter(r=>r.lesson&&(!r.fresh||!r.capacity));
     const blocked=warnings.some(w=>/频繁|登录|权限/.test(w.message));
@@ -187,6 +242,14 @@ export function liveReader(scope) {
     const incomplete=needs.filter(r=>!r.fresh||!r.capacity);
     const messages=warnings.filter(w=>!w.countsOnly||incomplete.length).map(w=>w.message);
     if(incomplete.length)messages.push(incomplete.length+' 个班人数或容量未更新');
+    const split=rows.filter(r=>r.lesson&&r.groups?.length);
+    const available=!blocked && !messages.some(msg=>/频繁|登录|权限/.test(msg));
+    for(const r of available?split.slice(0,6):[]){
+      progress('查询分班人数 · '+r.code);
+      Object.assign(r,await groupInfo(r,signal,r.groups));
+      if(r.groupWarning)messages.push(r.code+' 分班 · '+r.groupWarning);
+      if(!r.groupTime)break;
+    }
     return [...new Set(messages)].join('。');
   }
   async function compare(course,catalog,signal,progress=()=>{},options={}){
@@ -206,5 +269,5 @@ export function liveReader(scope) {
     const warning=await fillCounts(rows,signal,()=>{},warnings);
     return {...rows[0],warning};
   }
-  return {catalog:async signal=>parseCatalog(await read(null,null,signal)),count:async id=>parseCount(await read(id)),compare,inspect};
+  return {catalog:async signal=>parseCatalog(await read(null,null,signal)),count:async id=>parseCount(await read(id)),compare,inspect,groupInfo};
 }

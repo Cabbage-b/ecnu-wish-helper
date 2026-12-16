@@ -35,8 +35,8 @@ function bundle(offline) {
 const meta=`// ==UserScript==
 // @name         华东师大意愿值助手
 // @namespace    local.ecnu.wish.planner
-// @version      2.3.0
-// @description  同课对比分批显示时间和人数，结合教师偏好推荐教学班，模拟换班后的整表分配。只读试算，不选课，不改分。
+// @version      2.4.0
+// @description  分别查看教学班总人数和分班人数，比较同课教师与排课，模拟换班后的意愿值分配。只读试算，不选课，不改分。
 // @match        https://byyt.ecnu.edu.cn/course-selection/*
 // @match        https://faculty.ecnu.edu.cn/_s2/flss/list.psp*
 // @run-at       document-idle

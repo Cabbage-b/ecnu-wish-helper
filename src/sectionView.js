@@ -19,18 +19,19 @@ function sectionView({base,matches,uncertain,excluded,warning,time,choice,expire
     const s=r.risk;
     const quality=r.fresh?stamp(r.observed):r.fromPage?'页面显示':mine?'清单记录':'未更新';
     const change=s?.d60==null?'暂无 1 小时记录':'近 1 小时 '+signed(s.d60)+' 人';
-    const refresh=!offline&&r.lesson&&(unknown||!known||!r.fresh||r.reason?.includes('更新'));
+    const refresh=!offline&&r.lesson&&(unknown||!known||!r.fresh||r.reason?.includes('更新')||
+      r.groups?.some(g=>g.count==null));
     const prefs=r.preference;
     const active=choice===r;
     return '<div class="sectionRow '+(mine?'mine':'')+(active?' best':'')+'"><div><b>'+(teachers(r.teacher)||'教师待定')+'</b>'+
       (mine?' <span class="pill">当前班</span>':'')+(active&&!mine?' <span class="pill down">优先看</span>':'')+
       (prefs?.avoid?' <span class="pill up">不考虑</span>':prefs?.favorite?' <span class="pill high">收藏</span>':'')+
       '<small>'+esc(r.code)+'</small></div>'+
-      '<div class="enrolment">'+countText(r)+'<small>'+quality+'</small></div>'+
+      '<div class="enrolment">'+(r.groups?.length?'总 ':'')+countText(r)+'<small>'+quality+'</small></div>'+
       '<div><span class="pill '+(known?gap>0?'down':gap<0?'up':'high':'')+'">'+
       (known?gap>0?'余 '+gap:gap<0?'超 '+(-gap):'满员':'—')+'</span><small>'+change+'</small></div>'+
       '<small class="sectionTime">'+(esc(r.when)||'教务暂未返回上课时间')+(r.cached?' · 排课缓存 '+stamp(r.scheduleTime):'')+'</small>'+
-      (prefs?.tags.length?'<small class="full prefTags">'+prefs.tags.map(esc).join('　')+'</small>':'')+
+      groupList(r)+(prefs?.tags.length?'<small class="full prefTags">'+prefs.tags.map(esc).join('　')+'</small>':'')+
       '<div class="full between wrap classActions"><span class="small">'+
       (s?'<span class="pill '+(s.tier===0?'down':s.tier===3?'up':'high')+'">'+s.label+'</span> ':'')+
       formatRisk(r,mine)+'</span><div class="row wrap">'+

@@ -2,6 +2,16 @@
 const cleanText=x=>String(x??'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim();
 const classKey=x=>cleanText(x).replace(/\s/g,'').toUpperCase();
 const cellText=node=>cleanText(node?.innerText || node?.textContent);
+// Only the selected row can identify the student's group by its printed #number.
+export function groupMarker(text){
+  const marks=[...String(text||'').normalize('NFKC').matchAll(/#\s*(\d{1,6})(?!\d)/g)];
+  const numbers=new Set(marks.map(m=>Number(m[1])));
+  return numbers.size===1?[...numbers][0]:null;
+}
+export function selectedGroupNo(course){
+  if(!course.selected)return null;
+  return course.groupNo===undefined?groupMarker(course.when):course.groupNo;
+}
 export function selectedColumns(headers) {
   const cols=headers.map(h=>classKey(h).replace(/[：:]/g,''));
   const ix=re=>cols.findIndex(s=>re.test(s));
@@ -25,7 +35,9 @@ export function selectedRecord(cols,texts) {
   const value=val('bid').replace(/修改意愿值|调整意愿值|修改|编辑|点|\s/g,'');
   if (!code || !name || !numbers || +numbers[2]===0 || !/^\d{1,3}$/.test(value) || +value>100) return null;
   const when=String(texts[cols.when]??'').trim();
+  const groupNo=groupMarker([val('code'),val('teacher'),when].join(' '));
   return {name:name.slice(0,160),code,courseCode,teacher:val('teacher').slice(0,160),
+    ...(groupNo!==null?{groupNo}:{}),
     ...(when.length<=4096 && /周|星期|礼拜|节|:\d\d/.test(when)?{when}:{}),
     count:+numbers[1],capacity:+numbers[2],bid:+value,status:status.slice(0,20)};
 }
@@ -54,50 +66,67 @@ export function visibleSections(items){
   }
   return items.map(r=>rows.get(classKey(r.code))||{});
 }
+function displayed(el) {
+  return !!el && el.getClientRects().length>0 && !el.closest('[hidden],[aria-hidden="true"]') &&
+    getComputedStyle(el).visibility==='visible';
+}
+function selectedPanel() {
+  const panes=[...document.querySelectorAll('#pane-selectedLesson')].filter(displayed);
+  return panes.length===1?panes[0]:null;
+}
 function selectedSnapshot(panel) {
+  if(!panel || panel.closest('[aria-busy="true"]') ||
+    [...panel.querySelectorAll('.el-loading-mask,[aria-busy="true"]')].some(displayed))return null;
   const seen=new Map();
   let skipped=0;
   const roots=[...panel.querySelectorAll('.el-table')];
   if(!roots.length) roots.push(panel);
   for (const root of roots) {
+    if(!displayed(root))continue;
     const headers=[...root.querySelectorAll('thead tr, [role="row"]')].map(tr=>
       [...tr.querySelectorAll('th,[role="columnheader"]')].map(cellText)).sort((a,b)=>b.length-a.length);
     const cols=selectedColumns(headers[0]||[]);
     if([cols.code,cols.info,cols.count,cols.bid].some(n=>n<0))continue;
     for(const tr of root.querySelectorAll('tbody tr,[role="row"]')){
-      if(tr.closest('.el-table__fixed,.el-table__fixed-right,thead,tfoot') || !tr.getClientRects().length) continue;
+      if(tr.closest('.el-table__fixed,.el-table__fixed-right,thead,tfoot') || !displayed(tr)) continue;
       const cells=[...tr.children].filter(node=>node.tagName==='TD'||['gridcell','cell'].includes(node.getAttribute('role')));
       if(!cells.length)continue;
       const record=selectedRecord(cols,cells.map((cell,i)=>i===cols.when?cell.innerText:cellText(cell)));
       if(!record){skipped++;continue;}
       const old=seen.get(record.code);
-      if(old && (old.bid!==record.bid || old.count!==record.count || old.capacity!==record.capacity))
-        throw new Error('同一教学班出现不同数据，请等教务页面加载完后重试。');
+      if(old && JSON.stringify(old)!==JSON.stringify(record))return null;
       seen.set(record.code,record);
     }
   }
   return {records:[...seen.values()],skipped};
 }
-export async function readSelection(stillCurrent) {
-  const getPanel=()=>document.getElementById('pane-selectedLesson');
-  const visible=el=>!!el && el.getClientRects().length>0 && getComputedStyle(el).visibility!=='hidden';
-  const tab=document.getElementById('tab-selectedLesson');
-  // Restrict navigation to the known tab, never a row action or a form control.
-  if (!visible(getPanel()) && visible(tab) && tab.getAttribute('role')==='tab' &&
-      /^已选课程/.test(cellText(tab)) && !tab.closest('form')) tab.click();
-  let last='';
-  for(let i=0;i<26;i++){
+export function selectionCurrent(snapshot) {
+  return !!snapshot && JSON.stringify(selectedSnapshot(selectedPanel()))===JSON.stringify(snapshot);
+}
+export async function readSelection(stillCurrent, activate=true) {
+  let last='', stableSince=0;
+  for(let i=0;i<80;i++){
     if(!stillCurrent())return null;
-    const pane=getPanel();
-    if(visible(pane) && ![...pane.querySelectorAll('.el-loading-mask')].some(visible)){
-      const snap=selectedSnapshot(pane);
-      const signature=JSON.stringify(snap);
-      if(snap.records.length && signature===last)return snap;
-      last=signature;
+    // Re-select the school's own tab once, including when it was already open.
+    // On a page reload the tab may mount several seconds after the planner.
+    if(activate){
+      const tabs=[...document.querySelectorAll('#tab-selectedLesson[role="tab"]')].filter(displayed);
+      const tab=tabs.length===1?tabs[0]:null;
+      if(tab && /^已选课程/.test(cellText(tab)) && !tab.closest('form,[aria-disabled="true"],.is-disabled') && !tab.disabled){
+        activate=false;
+        tab.click();
+        if(!stillCurrent())return null;
+      }
     }
-    await new Promise(resolve=>setTimeout(resolve,180));
+    const snap=selectedSnapshot(selectedPanel());
+    const signature=snap?.records.length?JSON.stringify(snap):'';
+    if(!signature || signature!==last){
+      stableSince=Date.now();
+      last=signature;
+    }else if(Date.now()-stableSince>=900)return snap;
+    await new Promise(resolve=>setTimeout(resolve,150));
   }
-  throw new Error(visible(getPanel())?'当前页未识别到含教学班、人数和意愿值的已选记录。请核实本轮选课状态，原清单保持不变。':'请先在教务系统打开「已选课程」，等表格加载完成后再读取。');
+  throw new Error(selectedPanel()?'表格仍在变化或没有可识别的已选记录。请核实本轮选课状态，原清单保持不变。':'请先在教务系统打开「已选课程」，等表格加载完成后再读取。');
 }
 
 // Give exact lesson matches priority. Never silently merge courses by name.
@@ -113,19 +142,32 @@ export function previewSelection(records, directory, existing) {
     const exact=existing.filter(c=>(lesson && c.lesson===lesson) || classKey(c.code)===record.code);
     const match=exact.length===1?exact[0]:null;
     const old=match || null;
-    const update={name:found?.name || record.name, code:record.code, courseCode:found?.courseCode || record.courseCode,
+    const update={name:record.name, code:record.code, courseCode:found?.courseCode || record.courseCode,
       teacher:record.teacher||found?.teacher||'',lesson:lesson||old?.lesson||'',
+      groupNo:record.groupNo??null,
       when:record.when||found?.when||old?.when||'',
-      bid:record.bid, count:record.count, capacity:record.capacity, included:true, selected:true};
-    const other=existing.find(c=>c!==old && !c.watch &&
+      bid:record.bid, count:record.count, capacity:record.capacity, included:true, selected:true, watch:false};
+    const others=existing.filter(c=>c!==old && !c.watch &&
       classKey(c.courseCode)===classKey(update.courseCode));
+    const previous=others.length===1?others[0]:null;
+    const replace=previous?.selected && previous.code && classKey(previous.code)!==record.code &&
+      !records.some(r=>r.code===classKey(previous.code)) ? previous : null;
     let reason='';
-    if(exact.length>1 || (old?.lesson && lesson && old.lesson!==lesson))reason='教学班标识冲突';
-    else if(old?.watch)reason='请先取消备选';
+    if(exact.length>1 || (old?.lesson && lesson && old.lesson!==lesson) ||
+      (old?.code && classKey(old.code)!==record.code))reason='教学班标识冲突';
+    else if(replace?.lock)reason='旧班已锁定，请先解锁';
     else if(old?.lock && old.bid!==record.bid)reason='已锁定 '+old.bid+' 点，请先解锁';
     else if(old && (old.taken>update.capacity || (old.combined && old.taken>update.count)))reason='请核对往轮人数';
-    else if(other || records.some(r=>r!==record && r.courseCode===record.courseCode))reason='同课程已有其他班';
+    else if((others.length&&!replace) || records.some(r=>r!==record && r.courseCode===record.courseCode))reason='同课程已有其他班';
     else if(!old && existing.some(c=>!c.code && !c.lesson && cleanText(c.name)===update.name))reason='同名手填课，请先补班号';
-    return {record,update,old,reason};
+    return {record,update,old,replace,reason};
   });
+}
+
+// A paginated or filtered table can only establish absence from the current page.
+export function missingSelections(items,existing) {
+  return existing.filter(c=>c.selected && !c.watch && c.code && !items.some(item=>
+    item.old===c || item.replace===c || classKey(c.code)===item.record.code ||
+    (c.lesson && c.lesson===item.update.lesson) ||
+    (c.courseCode && classKey(c.courseCode)===classKey(item.update.courseCode))));
 }

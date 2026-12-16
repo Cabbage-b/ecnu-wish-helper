@@ -42,6 +42,34 @@ function countText(r){
   const hasCount=Number.isInteger(r.count),hasCapacity=r.capacity>0;
   return !hasCount&&!hasCapacity?'人数待核实':(hasCount?'<b>'+r.count+'</b>':'—')+' / '+(hasCapacity?r.capacity:'—');
 }
+function groupList(report){
+  if(!report?.groups?.length)return '';
+  const rows=report.groups.map(g=>{
+    const gap=g.count==null||g.capacity==null?null:g.capacity-g.count;
+    const status=gap==null?'待核实':gap>0?'余 '+gap:gap===0?'满员':'超 '+(-gap);
+    const level=gap==null?'':gap>0?'down':gap===0?'high':'up';
+    return '<div class="groupRow'+(g.mine?' myGroup':'')+'"><div><b>#'+g.no+'</b>'+
+      (g.mine?' <span class="pill down">我的分班</span>':'')+'</div>'+
+      '<strong>'+(g.count??'—')+' / '+(g.capacity??'—')+'</strong>'+
+      '<span class="pill '+level+'">'+status+'</span>'+
+      (g.when?'<small>'+esc(g.when)+'</small>':'')+'</div>';
+  }).join('');
+  return '<div class="full groupList"><div class="between wrap"><b>分班人数 / 上限</b><small>'+
+    (offline?'模拟数据':report.groupTime?stamp(report.groupTime):'待更新')+'</small></div>'+rows+'</div>';
+}
+function groupButton(c,report){
+  const available=offline?report:c.lesson;
+  return available?action('groups','分班人数','compareBtn'):'';
+}
+function groupSummary(c,report){
+  if(!report && (offline||!c.lesson))return '';
+  const mine=report?.groups?.find(g=>g.mine);
+  const no=mine?.no??(offline?null:selectedGroupNo(c));
+  if(no==null)return report?.groups?.length?'<small>'+report.groups.length+' 个分班</small>':'';
+  const label=mine?(mine.count??'—')+' / '+(mine.capacity??'—'):report?'待核实':'查分班';
+  const old=report?.groupTime && Date.now()-report.groupTime>10*MINUTE;
+  return action('groups','#'+esc(no)+' · '+label+(old?'（旧）':''),'groupSummary link');
+}
 function spark(c,i,large=false) {
   const h=c.history||[];
   if(h.length<2) return '<small>等待更多记录</small>';
@@ -201,18 +229,20 @@ const headings={
   cases:['课程 / 教学班','已投','稳健','均衡','进取','1.1 对照',''],
   trends:['课程 / 教学班','人数 / 容量','近 10 分钟','近 30 分钟','近 1 小时','短期人数 / 依据','']
 };
-function renderList(a,tab,cfg) {
+function renderList(a,tab,cfg,groupReports) {
   const labels=headings[tab];
   const head='<div class="grid head '+tab+'">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>';
   const body=a.rows.map((c,i)=>{
+    const report=offline?demoGroups(c):groupReports.get(c.id);
+    const subgroup=groupSummary(c,report);
     const cell=(n,html)=>'<div class="cell" data-label="'+labels[n]+'">'+html+'</div>';
     const label=[teachers(c.teacher),esc(c.code)].filter(Boolean).join(' · ');
     const tag=c.watch?'备选':!c.seats?'无名额':c.lock?'锁定':c.failed?'刷新失败':c.stale?'旧记录':'';
     const name='<div class="name"><span class="dot" style="background:'+color(i)+'"></span><div class="grow">'+
       action('detail',esc(c.name),'link')+(tag?' <span class="pill '+(c.stale?'high':'')+'">'+tag+'</span>':'')+
-      '<small>'+label+(label?' · ':'')+(c.id.startsWith('sample')?'示例':c.selected?(c.lesson?'已选 · 同步':'已选 · 快照'):c.lesson?'同步':'手填')+'</small>'+compareButton(c)+'</div></div>';
+      '<small>'+label+(label?' · ':'')+(c.id.startsWith('sample')?'示例':c.selected?(c.lesson?'已选 · 同步':'已选 · 快照'):c.lesson?'同步':'手填')+'</small>'+compareButton(c)+groupButton(c,report)+'</div></div>';
     const ratio=c.ratio==null?'—':c.ratio.toFixed(2)+' 倍';
-    const numbers='<b>'+c.count+'</b> <span class="muted">/ '+c.capacity+'</span><small title="按参与本轮的人数与实际名额计算"><span class="pill '+(c.ratio>=1.5?'up':c.ratio>1?'high':'down')+'">'+ratio+'</span>'+(c.taken?' 余 '+c.seats:'')+'</small>';
+    const numbers=(subgroup?'总 ':'')+'<b>'+c.count+'</b> <span class="muted">/ '+c.capacity+'</span>'+subgroup+'<small title="按参与本轮的人数与实际名额计算"><span class="pill '+(c.ratio>=1.5?'up':c.ratio>1?'high':'down')+'">'+ratio+'</span>'+(c.taken?' 余 '+c.seats:'')+'</small>';
     const edit=iconBtn('edit','编辑 '+c.name,'edit');
     let cols='';
     if(tab==='normal') {
